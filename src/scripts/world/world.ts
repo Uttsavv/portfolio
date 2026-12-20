@@ -400,7 +400,8 @@ export async function start() {
     return !text || !overWords(text, x, y);
   };
   // a tap (short press, no movement) on a Delhi piece knocks it flat; it springs back up on its own
-  let downX = 0, downY = 0, downT = 0, travel = 0;
+  // one pointer owns the drag; a second finger can't reset its press or end it
+  let downX = 0, downY = 0, downT = 0, travel = 0, dragId = -1;
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   const tap = (x: number, y: number) => {
     if (!delhi.visible) return;
@@ -417,9 +418,9 @@ export async function start() {
     if (p && (p.ph === 0 || p.ph === 3)) { p.ph = 1; p.om = Math.max(p.om, 0) + 2.6; dirty = true; } // a push to start it tipping
   };
   addEventListener('pointerdown', (e) => {
-    if (!grabbable(e.target, e.clientX, e.clientY) || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (dragging || !grabbable(e.target, e.clientX, e.clientY) || (e.pointerType === 'mouse' && e.button !== 0)) return;
     downX = e.clientX; downY = e.clientY; downT = performance.now(); travel = 0;
-    dragging = true; dragX = e.clientX;
+    dragging = true; dragX = e.clientX; dragId = e.pointerId;
     document.documentElement.classList.add('grabbing');
   });
   // show the grab hand wherever a press would reach the scene, including the empty part of the text panel
@@ -430,7 +431,7 @@ export async function start() {
     if (o !== overScene) { overScene = o; document.documentElement.classList.toggle('scene-hover', o); }
   }, { passive: true });
   addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (!dragging || e.pointerId !== dragId) return;
     const dx = e.clientX - dragX;
     travel = Math.max(travel, Math.hypot(e.clientX - downX, e.clientY - downY));
     const d = dx * (5 / Math.max(360, innerWidth)); // grab-and-turn: drag right brings the left side round; a drag across the screen turns the scene well round; clamped to about ±63°
@@ -439,16 +440,17 @@ export async function start() {
   }, { passive: true });
   const endDrag = () => { if (!dragging) return; dragging = false; document.documentElement.classList.remove('grabbing'); };
   addEventListener('pointerup', (e) => {
+    if (e.pointerId !== dragId) return;
     if (dragging && travel < 8 && performance.now() - downT < 400) tap(e.clientX, e.clientY);
     endDrag();
   });
-  addEventListener('pointercancel', endDrag);
-  addEventListener('touchend', endDrag, { passive: true });
+  addEventListener('pointercancel', (e) => { if (e.pointerId === dragId) endDrag(); });
+  addEventListener('touchend', (e) => { if (e.touches.length === 0) endDrag(); }, { passive: true });
   addEventListener('blur', endDrag);
   let { t } = sceneT(sections, matchMedia(STACK).matches);
   let tSmooth = t, lpS = 0, angS = 0, projC = 0, intro = 0;
   const vP = new THREE.Vector3(), vL = new THREE.Vector3(), tmp = new THREE.Vector3(), tgt = new THREE.Vector3();
-  let running = false, first = true;
+  let running = false, first = true, raf = 0;
   const lastP = new THREE.Vector3(), lastL = new THREE.Vector3();
   let lastT = -1, lastLp = -1, slow = 0, fast = 0, frames = 0;
 
@@ -704,11 +706,11 @@ export async function start() {
       }
     }
     if (first) { first = false; canvas.classList.add('ready'); }
-    requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
   }
 
-  // render only while the tab is visible
-  const run = () => { if (!running && !document.hidden) { running = true; clock.getDelta(); requestAnimationFrame(frame); } };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) running = false; else run(); });
+  // render only while the tab is visible; hiding drops the queued frame, so showing again never starts a second loop
+  const run = () => { if (!running && !document.hidden) { running = true; clock.getDelta(); raf = requestAnimationFrame(frame); } };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { running = false; cancelAnimationFrame(raf); } else run(); });
   run();
 }
